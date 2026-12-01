@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+server/data/keys/master.key
+server/data/keys/server_private.pem
+server/data/keys/server_public.pem
+server/data/*.db
+server/data/*.db-shm
+server/data/*.db-wal
