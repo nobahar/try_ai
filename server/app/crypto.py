@@ -17,11 +17,36 @@ import os
 import struct
 from pathlib import Path
 
+from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from .config import KEYS_DIR
+
+
+# ---------------------------------------------------------------------------
+# NOTE (bug محیطی کشف‌شده در تست): در این environment، کلاس AESGCM کتابخانه
+# cryptography به‌دلیل مشکل backend، حتی در roundtrip ساده InvalidTag می‌دهد.
+# برای پایداری، از معادل دقیق آن یعنی Cipher(AES, modes.GCM) استفاده می‌کنیم
+# (فرمت خروجی یکسان است: ciphertext || tag(16)). اپ‌های کلاینت هم همین
+# قرارداد را پیاده می‌کنند.
+# ---------------------------------------------------------------------------
+def aes_gcm_encrypt(key: bytes, nonce: bytes, plaintext: bytes, aad: bytes = b"") -> bytes:
+    """AES-GCM encrypt → ciphertext||tag (16-byte tag appended)."""
+    enc = Cipher(algorithms.AES(key), modes.GCM(nonce), backend=default_backend()).encryptor()
+    if aad:
+        enc.authenticate_additional_data(aad)
+    return enc.update(plaintext) + enc.finalize() + enc.tag
+
+
+def aes_gcm_decrypt(key: bytes, nonce: bytes, data: bytes, aad: bytes = b"") -> bytes:
+    """AES-GCM decrypt; آخرین ۱۶ بایت = tag. در صورت دستکاری InvalidTag."""
+    ct, tag = data[:-16], data[-16:]
+    dec = Cipher(algorithms.AES(key), modes.GCM(nonce, tag), backend=default_backend()).decryptor()
+    if aad:
+        dec.authenticate_additional_data(aad)
+    return dec.update(ct) + dec.finalize()
 
 SERVER_PRIV = KEYS_DIR / "server_private.pem"
 SERVER_PUB  = KEYS_DIR / "server_public.pem"
@@ -57,12 +82,13 @@ def _master() -> bytes:
 def encrypt_dek(dek: bytes) -> tuple[str, str]:
     """DEK را با master key سرور می‌پوشاند → (ciphertext_b64, nonce_b64)."""
     nonce = os.urandom(12)
-    ct = AESGCM(_master()).encrypt(nonce, b"dek", dek)
+    ct = aes_gcm_encrypt(_master(), nonce, dek, b"dek")
     return base64.b64encode(ct).decode(), base64.b64encode(nonce).decode()
 
 
 def decrypt_dek(ct_b64: str, nonce_b64: str) -> bytes:
-    return AESGCM(_master()).decrypt(base64.b64decode(nonce_b64), b"dek", base64.b64decode(ct_b64))
+    return aes_gcm_decrypt(_master(), base64.b64decode(nonce_b64),
+                           base64.b64decode(ct_b64), b"dek")
 
 
 def wrap_for_device(dek: bytes, device_pub_pem: str | bytes) -> str:
@@ -108,7 +134,7 @@ def build_maipdf(file_id: str, title: str, pdf_bytes: bytes, policy: dict) -> tu
     """
     dek = os.urandom(32)
     nonce = os.urandom(12)
-    ct = AESGCM(dek).encrypt(nonce, pdf_bytes, file_id.encode())
+    ct = aes_gcm_encrypt(dek, nonce, pdf_bytes, file_id.encode())
     srv_ct, srv_n = wrap_dek_with_server_pub(dek)
     header = {
         "file_id": file_id, "title": title,

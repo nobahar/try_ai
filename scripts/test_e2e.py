@@ -24,7 +24,7 @@ BASE = os.environ.get("MAIPDF_TEST_BASE", "http://127.0.0.1:8123")
 from app.crypto import build_maipdf, parse_maipdf          # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa, padding   # noqa: E402
 from cryptography.hazmat.primitives import serialization, hashes     # noqa: E402
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM       # noqa: E402
+from app.crypto import aes_gcm_decrypt                          # noqa: E402
 
 
 def req(path, data=None, headers=None, method=None, raw=False):
@@ -130,7 +130,7 @@ st, j = req("/api/drm/authorize", {"device_id": "dev-test-1", "file_id": fid})
 check("authorize grants key", st == 200 and "wrapped_dek" in j)
 dek = dev.decrypt(base64.b64decode(j["wrapped_dek"]), padding.OAEP(
     mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)) if st == 200 else None
-pdf_back = AESGCM(dek).decrypt(base64.b64decode(hdr["content_nonce"]), ct, fid.encode()) if dek else None
+pdf_back = aes_gcm_decrypt(dek, base64.b64decode(hdr["content_nonce"]), ct, fid.encode()) if dek else None
 check("client decrypts original pdf", pdf_back == MINI_PDF)
 
 st, j = req(f"/api/drm/{fid}/revoke", b"", AUTH, method="POST")
